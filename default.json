@@ -9,8 +9,7 @@
   "prConcurrentLimit": 5,
   "prHourlyLimit": 3,
   "labels": ["dependencies"],
-  "dependencyDashboardLabels": ["dependencies"],
-  "dependencyDashboardAutoclose": true,
+  "dependencyDashboard": { "labels": ["dependencies"], "autoclose": true },
   "lockFileMaintenance": {
     "enabled": true,
     "schedule": ["before 12pm on monday"]
