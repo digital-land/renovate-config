@@ -1,4 +1,9 @@
 [
   { "repo": "digital-land/local-plans-explorer" },
-  { "repo": "digital-land/config-manager", "projects": [15] }
+  {
+    "repo": "digital-land/config-manager",
+    "projects": [
+      { "number": 15, "fields": { "Status": "Sprint Backlog", "Workstream": "Manage Service" } }
+    ]
+  }
 ]

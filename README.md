@@ -78,6 +78,17 @@ Webhooks are disabled, because Renovate runs on a schedule.
    ```json
    { "repo": "digital-land/<repo-name>", "projects": [15] }
    ```
+   To choose where the card starts on a team board, list the board's single-select fields and the values to set:
+   ```json
+   {
+     "repo": "digital-land/<repo-name>",
+     "projects": [
+       { "number": 15, "fields": { "Status": "Sprint Backlog", "Workstream": "Manage Service" } }
+     ]
+   }
+   ```
+   Names must match the board's, ignoring case and emoji. A new card gets every value. On a card that's already on the board, only empty fields are filled in, so cards people have moved stay put.
+
    Each extra board should have its "Item closed" and "Item reopened" workflows switched on, so the card moves to Done and back with the dashboard.
 
    In the same PR, add the repo's short name to the `repo` dropdown `options` in `.github/workflows/renovate.yml`. The **Test** workflow fails the PR if the dropdown and `repos.json` don't match.

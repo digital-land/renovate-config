@@ -83,7 +83,8 @@ jobs:
 
       # Put each repo's Dependency Dashboard on the central project board, so
       # every repo has one card, plus any extra boards listed for the repo in
-      # repos.json ("projects": [<project number>, ...]). Adding an issue
+      # repos.json ("projects": [<project number>, ...]). A board can also say
+      # where its card starts (see "Add a repo" in the README). Adding an issue
       # that's already on a board does nothing, so it's safe to repeat on
       # every run. Runs even if Renovate reported errors for some repos.
       - name: Refresh App token
@@ -112,17 +113,51 @@ jobs:
 
             // repos.json lists extra boards by the number in their URL
             // (github.com/orgs/<org>/projects/<number>). Look up each one's
-            // ID once per run.
-            const projectIds = new Map();
-            async function projectIdFor(owner, number) {
+            // ID and single-select fields once per run.
+            const projectCache = new Map();
+            async function projectFor(owner, number) {
               const key = `${owner}/${number}`;
-              if (!projectIds.has(key)) {
+              if (!projectCache.has(key)) {
                 const res = await github.graphql(
-                  `query($o:String!,$n:Int!){organization(login:$o){projectV2(number:$n){id}}}`,
+                  `query($o:String!,$n:Int!){organization(login:$o){projectV2(number:$n){id
+                    fields(first:100){nodes{... on ProjectV2SingleSelectField{id name options{id name}}}}}}}`,
                   { o: owner, n: number });
-                projectIds.set(key, res.organization.projectV2.id);
+                const { id, fields } = res.organization.projectV2;
+                projectCache.set(key, { id, fields: fields.nodes.filter((f) => f?.options) });
               }
-              return projectIds.get(key);
+              return projectCache.get(key);
+            }
+
+            async function isOnBoard(issueId, projectId) {
+              const res = await github.graphql(
+                `query($i:ID!){node(id:$i){... on Issue{projectItems(first:100){nodes{project{id}}}}}}`,
+                { i: issueId });
+              return res.node.projectItems.nodes.some((n) => n.project.id === projectId);
+            }
+
+            // Compare names without case, emoji or punctuation, so
+            // "Sprint Backlog" matches a column with an emoji after it.
+            const plain = (s) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+
+            // A new card gets every value listed in repos.json. On a card that
+            // was already there, only empty fields are filled in, so cards
+            // people have moved stay where they put them.
+            async function setFields(project, item, wanted, isNew) {
+              const filled = new Set(item.fieldValues.nodes.map((v) => v?.field?.id).filter(Boolean));
+              for (const [name, value] of Object.entries(wanted)) {
+                const field = project.fields.find((f) => plain(f.name) === plain(name));
+                const option = field?.options.find((o) => plain(o.name) === plain(value));
+                if (!option) {
+                  core.warning(`No "${value}" option in a "${name}" field on the board`);
+                  continue;
+                }
+                if (!isNew && filled.has(field.id)) continue;
+                await github.graphql(
+                  `mutation($p:ID!,$i:ID!,$f:ID!,$o:String!){updateProjectV2ItemFieldValue(input:{
+                    projectId:$p,itemId:$i,fieldId:$f,value:{singleSelectOptionId:$o}}){projectV2Item{id}}}`,
+                  { p: project.id, i: item.id, f: field.id, o: option.id });
+                core.info(`  set ${field.name} to ${option.name}`);
+              }
             }
 
             for (const { repo: fullName, projects = [] } of repos) {
@@ -140,18 +175,31 @@ jobs:
                 continue;
               }
 
-              const boards = [{ label: 'central board', id: () => centralProjectId },
-                ...projects.map((n) => ({ label: `project ${n}`, id: () => projectIdFor(owner, n) }))];
+              // A board is either a project number or { number, fields }.
+              const boards = [{ label: 'central board', project: () => ({ id: centralProjectId }) },
+                ...projects.map((p) => (typeof p === 'number' ? { number: p } : p))
+                  .map(({ number, fields }) => ({
+                    label: `project ${number}`, project: () => projectFor(owner, number), fields }))];
 
               for (const i of dashboards) {
                 for (const board of boards) {
                   try {
-                    await github.graphql(
-                      `mutation($p:ID!,$c:ID!){addProjectV2ItemById(input:{projectId:$p,contentId:$c}){item{id}}}`,
-                      { p: await board.id(), c: i.node_id });
+                    const project = await board.project();
+                    const isNew = board.fields ? !(await isOnBoard(i.node_id, project.id)) : false;
+                    const res = await github.graphql(
+                      `mutation($p:ID!,$c:ID!){addProjectV2ItemById(input:{projectId:$p,contentId:$c}){item{id
+                        fieldValues(first:100){nodes{... on ProjectV2ItemFieldSingleSelectValue{
+                          field{... on ProjectV2SingleSelectField{id}}}}}}}}`,
+                      { p: project.id, c: i.node_id });
                     core.info(`${fullName}: dashboard #${i.number} on ${board.label}`);
+                    if (board.fields) {
+                      // The board's own "Item added" workflow sets Status a second
+                      // or two after a card is added. Wait, so ours is set last.
+                      if (isNew) await new Promise((r) => setTimeout(r, 10000));
+                      await setFields(project, res.addProjectV2ItemById.item, board.fields, isNew);
+                    }
                   } catch (err) {
-                    core.warning(`${fullName}: could not add dashboard to ${board.label}: ${err.message}`);
+                    core.warning(`${fullName}: could not add or update dashboard on ${board.label}: ${err.message}`);
                   }
                 }
               }
